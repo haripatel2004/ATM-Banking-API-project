@@ -1,25 +1,29 @@
 import java.sql.*;
-import java.util.Scanner;
 
 public class BankDatabase {
-    private static final String URL = "jdbc:mysql://127.0.0.1:3306/?user=root";
-    private static final String USER = "root";
-    private static final String PASS = "password";
 
-    private Scanner scanner;
+    private static final String URL = System.getenv().getOrDefault(
+            "DB_URL",
+            "jdbc:postgresql://127.0.0.1:5432/atm_db?sslmode=disable"
+    );
+
+    private static final String USER = System.getenv().getOrDefault("DB_USER", "postgres");
+    private static final String PASS = System.getenv().getOrDefault("DB_PASS", "password");
+
     private Connection connection;
 
-    public BankDatabase(Scanner scanner) {
-        this.scanner = scanner;
+    public BankDatabase() {
         connect();
     }
 
+    // ---------- CONNECT TO DB ----------
     private void connect() {
         try {
+            Class.forName("org.postgresql.Driver");
             connection = DriverManager.getConnection(URL, USER, PASS);
-        } catch (SQLException e) {
-            System.out.println("Unable to connect to MySQL: " + e.getMessage());
-            connection = null;
+            System.out.println("✅ Connected to PostgreSQL");
+        } catch (Exception e) {
+            System.out.println("❌ Database connection failed: " + e.getMessage());
         }
     }
 
@@ -31,65 +35,59 @@ public class BankDatabase {
         }
     }
 
+    // ---------- LOGIN ----------
     public Account authenticateUser(String accNo, int pin) {
-        if (!isConnected()) {
-            System.out.println("Database not connected.");
-            return null;
-        }
+        if (!isConnected()) return null;
 
-        String sql = "SELECT account_number, pin, balance FROM accounts WHERE account_number = ? AND pin = ?";
+        String sql = "SELECT * FROM accounts WHERE account_number=? AND pin=?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, accNo);
             ps.setInt(2, pin);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return new Account(
-                            rs.getString("account_number"),
-                            rs.getInt("pin"),
-                            rs.getDouble("balance")
-                    );
-                }
+
+            ResultSet rs = ps.executeQuery();
+            if (rs.next()) {
+                return new Account(
+                        rs.getString("account_number"),
+                        rs.getInt("pin"),
+                        rs.getDouble("balance")
+                );
             }
         } catch (SQLException e) {
-            System.out.println("Login query failed: " + e.getMessage());
+            System.out.println("Login failed: " + e.getMessage());
         }
         return null;
     }
 
+    // ---------- FIND ACCOUNT ----------
     public Account findAccount(String accNo) {
-        if (!isConnected()) {
-            System.out.println("Database not connected.");
-            return null;
-        }
+        if (!isConnected()) return null;
 
-        String sql = "SELECT account_number, pin, balance FROM accounts WHERE account_number = ?";
+        String sql = "SELECT * FROM accounts WHERE account_number=?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, accNo);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return new Account(
-                            rs.getString("account_number"),
-                            rs.getInt("pin"),
-                            rs.getDouble("balance")
-                    );
-                }
+            ResultSet rs = ps.executeQuery();
+
+            if (rs.next()) {
+                return new Account(
+                        rs.getString("account_number"),
+                        rs.getInt("pin"),
+                        rs.getDouble("balance")
+                );
             }
         } catch (SQLException e) {
-            System.out.println("Account lookup failed: " + e.getMessage());
+            System.out.println("Find account failed: " + e.getMessage());
         }
         return null;
     }
 
-    public boolean updateAccountBalance(Account account) {
-        if (!isConnected()) {
-            System.out.println("Database not connected.");
-            return false;
-        }
+    // ---------- UPDATE BALANCE ----------
+    public boolean updateAccountBalance(Account acc) {
+        if (!isConnected()) return false;
 
-        String sql = "UPDATE accounts SET balance = ? WHERE account_number = ?";
+        String sql = "UPDATE accounts SET balance=? WHERE account_number=?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
-            ps.setDouble(1, account.getBalance());
-            ps.setString(2, account.getAccountNumber());
+            ps.setDouble(1, acc.getBalance());
+            ps.setString(2, acc.getAccountNumber());
             return ps.executeUpdate() == 1;
         } catch (SQLException e) {
             System.out.println("Balance update failed: " + e.getMessage());
@@ -97,28 +95,38 @@ public class BankDatabase {
         }
     }
 
-    public void transfer(Account sender) {
-        System.out.print("Enter receiver account number: ");
-        String receiverNo = scanner.next();
+    // ---------- TRANSFER MONEY (TRANSACTION SAFE) ----------
+    public boolean transferMoney(String senderNo, String receiverNo, double amount) {
 
-        Account receiver = this.findAccount(receiverNo);
-        if (receiver == null) {
-            System.out.println("Account not found!");
-            return;
-        }
+        try {
+            connection.setAutoCommit(false); // start transaction
 
-        System.out.print("Enter amount: ");
-        double amount = scanner.nextDouble();
+            Account sender = findAccount(senderNo);
+            Account receiver = findAccount(receiverNo);
 
-        if (sender.withdraw(amount)) {
-            receiver.deposit(amount);
-            if (updateAccountBalance(sender) && updateAccountBalance(receiver)) {
-                System.out.println("Transfer successful!");
-            } else {
-                System.out.println("Transfer failed while saving changes.");
+            if (sender == null || receiver == null) {
+                System.out.println("Account not found!");
+                return false;
             }
-        } else {
-            System.out.println("Insufficient balance.");
+
+            if (!sender.withdraw(amount)) {
+                System.out.println("Insufficient balance!");
+                return false;
+            }
+
+            receiver.deposit(amount);
+
+            updateAccountBalance(sender);
+            updateAccountBalance(receiver);
+
+            connection.commit(); // success 🎉
+            System.out.println("✅ Transfer successful");
+            return true;
+
+        } catch (Exception e) {
+            try { connection.rollback(); } catch (Exception ignored) {}
+            System.out.println("❌ Transfer failed: " + e.getMessage());
+            return false;
         }
     }
 }
